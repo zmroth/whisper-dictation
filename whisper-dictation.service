@@ -1,0 +1,15 @@
+[Unit]
+Description=Whisper Dictation Daemon
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/zachroth/whisper-dictation
+ExecStart=/home/zachroth/whisper-dictation/venv/bin/python -m uvicorn daemon:app --host 127.0.0.1 --port 7239 --log-level info
+Restart=on-failure
+RestartSec=5
+Environment=PATH=/home/zachroth/whisper-dictation/venv/bin:/usr/local/bin:/usr/bin
+EnvironmentFile=/home/zachroth/whisper-dictation/.env
+
+[Install]
+WantedBy=default.target
