@@ -71,12 +71,22 @@ async def transcribe(req: TranscribeRequest):
     if not raw_text.strip():
         raise HTTPException(status_code=400, detail="Whisper returned empty transcription")
 
-    # Load project context
+    # Load project context — use CWD from request, fall back to /tmp/.dictation_cwd
+    cwd = req.cwd
+    if not cwd:
+        try:
+            cwd = Path("/tmp/.dictation_cwd").read_text().strip()
+            logger.info(f"CWD from fallback file: {cwd}")
+        except (OSError, FileNotFoundError):
+            pass
+
     context = ""
-    if req.cwd:
-        context = await asyncio.to_thread(load_project_context, req.cwd)
+    if cwd:
+        context = await asyncio.to_thread(load_project_context, cwd)
         if context:
-            logger.info(f"Loaded context from {req.cwd} ({len(context)} chars)")
+            logger.info(f"Loaded context from {cwd} ({len(context)} chars)")
+        else:
+            logger.info(f"No context files found in {cwd}")
 
     # Reformat via LLM
     logger.info("Reformatting via OpenRouter...")

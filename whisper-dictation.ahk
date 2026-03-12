@@ -10,7 +10,7 @@
 global DICTATION_DIR := "C:\Users\Zach Roth\.dictation"
 global WAV_PATH := DICTATION_DIR "\recording.wav"
 global DAEMON_URL := "http://localhost:7239/transcribe"
-global AUDIO_DEVICE := "Microphone Array"  ; Edit this if needed — run install.sh to see available devices
+global AUDIO_DEVICE := "Microphone (Blue Snowball )"  ; Note: trailing space before ) is intentional — that's how Windows reports it
 global isRecording := false
 global ffmpegExec := ""
 global shell := ComObject("WScript.Shell")
@@ -40,6 +40,7 @@ LCtrl & LWin:: {
     cmd := 'ffmpeg.exe -y -loglevel error -f dshow -i audio="' AUDIO_DEVICE '" -ar 16000 -ac 1 -acodec pcm_s16le "' WAV_PATH '"'
     try {
         ffmpegExec := shell.Exec(A_ComSpec ' /c ' cmd)
+        SoundBeep(800, 150)   ; High beep — recording started
         ToolTip("Recording...")
     } catch as err {
         ToolTip("Failed to start recording: " err.Message)
@@ -53,6 +54,7 @@ LCtrl & LWin up:: {
     if !isRecording
         return
     isRecording := false
+    SoundBeep(400, 150)   ; Low beep — recording stopped
     ToolTip()
 
     ; Stop ffmpeg gracefully by sending 'q' to stdin
@@ -121,8 +123,8 @@ SendToDaemon(cwd) {
         whr.SetRequestHeader("Content-Type", "application/json")
         whr.Send(jsonBody)
 
-        ; Wait up to 30 seconds (Whisper + LLM can take a moment)
-        whr.WaitForResponse(30)
+        ; Wait up to 60 seconds (long recordings can take a while)
+        whr.WaitForResponse(60)
 
         status := whr.Status
         if (status = 200) {
