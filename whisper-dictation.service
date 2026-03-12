@@ -8,7 +8,7 @@ WorkingDirectory=%h/whisper-dictation
 ExecStart=%h/whisper-dictation/venv/bin/python -m uvicorn daemon:app --host 127.0.0.1 --port 7239 --log-level info
 Restart=on-failure
 RestartSec=5
-Environment=PATH=%h/whisper-dictation/venv/bin:/usr/local/bin:/usr/bin
+Environment=PATH=%h/.local/bin:%h/whisper-dictation/venv/bin:/usr/local/bin:/usr/bin
 EnvironmentFile=%h/whisper-dictation/.env
 
 [Install]

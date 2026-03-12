@@ -45,12 +45,22 @@ The installer will:
 4. Deploy the AHK script and config to Windows
 5. Set up a systemd user service for the daemon
 
-After install, you need to configure two things:
+After install, you need to configure:
 
-### 1. Set your OpenRouter API key
+### 1. Choose your reformatter backend
 
+Edit `~/whisper-dictation/.env`:
+
+**Option A — Claude CLI** (recommended if you have Claude Code installed):
 ```bash
-nano ~/whisper-dictation/.env
+REFORMATTER_BACKEND=claude-cli
+```
+No API key needed — uses your existing Claude Code authentication.
+
+**Option B — OpenRouter**:
+```bash
+REFORMATTER_BACKEND=openrouter
+OPENROUTER_API_KEY=sk-or-your-key-here
 ```
 
 ### 2. Set your microphone
@@ -84,9 +94,12 @@ Then double-click `%USERPROFILE%\.dictation\whisper-dictation.ahk`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENROUTER_API_KEY` | (required) | Your OpenRouter API key |
-| `DICTATION_MODEL` | `anthropic/claude-haiku-4.5` | LLM for reformatting |
-| `WHISPER_MODEL` | `distil-large-v3` | Whisper model size |
+| `REFORMATTER_BACKEND` | `openrouter` | `openrouter` or `claude-cli` |
+| `OPENROUTER_API_KEY` | (required for openrouter) | Your OpenRouter API key |
+| `DICTATION_MODEL` | `anthropic/claude-sonnet-4-6` | OpenRouter model name |
+| `CLAUDE_CLI_PATH` | `claude` | Path to Claude Code binary |
+| `CLAUDE_CLI_MODEL` | `haiku` | Model for Claude CLI (`haiku`, `sonnet`, `opus`) |
+| `WHISPER_MODEL` | `large-v3` | Whisper model size |
 | `DICTATION_PORT` | `7239` | Daemon HTTP port |
 | `LOG_LEVEL` | `INFO` | Logging level |
 

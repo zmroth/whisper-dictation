@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import httpx
 from config import settings
@@ -62,15 +63,26 @@ You are a dictation-to-prompt reformatter. You take raw, unedited voice transcri
 
 
 async def reformat_dictation(raw_text: str, project_context: str = "") -> str:
-    """Send raw transcription to OpenRouter for reformatting. Falls back to raw text on any failure."""
-    if not settings.OPENROUTER_API_KEY:
-        logger.warning("No OpenRouter API key set, returning raw transcription")
-        return raw_text
-
+    """Reformat raw transcription via configured backend. Falls back to raw text on any failure."""
     user_message = raw_text
     if project_context:
         summary = _summarize_context(project_context)
         user_message = f"[Project context: {summary}]\n\n{raw_text}"
+
+    backend = settings.REFORMATTER_BACKEND.lower()
+    logger.info(f"Using reformatter backend: {backend}")
+
+    if backend == "claude-cli":
+        return await _reformat_via_claude_cli(user_message, raw_text)
+    else:
+        return await _reformat_via_openrouter(user_message, raw_text)
+
+
+async def _reformat_via_openrouter(user_message: str, raw_text: str) -> str:
+    """Reformat via OpenRouter API."""
+    if not settings.OPENROUTER_API_KEY:
+        logger.warning("No OpenRouter API key set, returning raw transcription")
+        return raw_text
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -97,7 +109,7 @@ async def reformat_dictation(raw_text: str, project_context: str = "") -> str:
             result = data["choices"][0]["message"]["content"].strip()
 
             if not result:
-                logger.warning("LLM returned empty response, falling back to raw text")
+                logger.warning("OpenRouter returned empty response, falling back to raw text")
                 return raw_text
             return result
 
@@ -108,7 +120,50 @@ async def reformat_dictation(raw_text: str, project_context: str = "") -> str:
         logger.error(f"OpenRouter API error {e.response.status_code}: {e.response.text}")
         return raw_text
     except Exception as e:
-        logger.error(f"Reformatter error: {e}")
+        logger.error(f"OpenRouter error: {e}")
+        return raw_text
+
+
+async def _reformat_via_claude_cli(user_message: str, raw_text: str) -> str:
+    """Reformat via Claude Code CLI (claude -p)."""
+    prompt = f"{SYSTEM_PROMPT}\n\n{user_message}"
+
+    try:
+        # Clear CLAUDECODE env var so claude CLI doesn't think it's nested
+        import os
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+
+        proc = await asyncio.create_subprocess_exec(
+            settings.CLAUDE_CLI_PATH, "-p",
+            "--model", settings.CLAUDE_CLI_MODEL,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(input=prompt.encode("utf-8")),
+            timeout=30.0,
+        )
+
+        if proc.returncode != 0:
+            logger.error(f"Claude CLI exited {proc.returncode}: {stderr.decode().strip()}")
+            return raw_text
+
+        result = stdout.decode("utf-8").strip()
+        if not result:
+            logger.warning("Claude CLI returned empty response, falling back to raw text")
+            return raw_text
+        return result
+
+    except asyncio.TimeoutError:
+        logger.error("Claude CLI timed out, returning raw transcription")
+        return raw_text
+    except FileNotFoundError:
+        logger.error(f"Claude CLI not found at '{settings.CLAUDE_CLI_PATH}'. Install Claude Code or set CLAUDE_CLI_PATH.")
+        return raw_text
+    except Exception as e:
+        logger.error(f"Claude CLI error: {e}")
         return raw_text
 
 
