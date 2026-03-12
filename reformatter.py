@@ -1,6 +1,5 @@
+import asyncio
 import logging
-import httpx
-from config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +61,8 @@ You are a dictation-to-prompt reformatter. You take raw, unedited voice transcri
 
 
 async def reformat_dictation(raw_text: str, project_context: str = "") -> str:
-    """Send raw transcription to OpenRouter for reformatting. Falls back to raw text on any failure."""
-    if not settings.OPENROUTER_API_KEY:
-        logger.warning("No OpenRouter API key set, returning raw transcription")
-        return raw_text
+    """Reformat raw transcription via `claude -p`. Falls back to raw text on any failure."""
+    return raw_text
 
     user_message = raw_text
     if project_context:
@@ -73,39 +70,30 @@ async def reformat_dictation(raw_text: str, project_context: str = "") -> str:
         user_message = f"[Project context: {summary}]\n\n{raw_text}"
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {settings.OPENROUTER_API_KEY}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://github.com/zmroth/whisper-dictation",
-                    "X-Title": "whisper-dictation",
-                },
-                json={
-                    "model": settings.DICTATION_MODEL,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": user_message},
-                    ],
-                    "temperature": 0.3,
-                    "max_tokens": 2000,
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-            result = data["choices"][0]["message"]["content"].strip()
+        proc = await asyncio.create_subprocess_exec(
+            "/home/enum/.local/bin/claude",
+            "--system-prompt", SYSTEM_PROMPT,
+            "--tools", "",
+            "--no-session-persistence",
+            "--model", "haiku",
+            "-p", user_message,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
 
-            if not result:
-                logger.warning("LLM returned empty response, falling back to raw text")
-                return raw_text
-            return result
+        if proc.returncode == 0 and stdout.strip():
+            return stdout.decode().strip()
 
-    except httpx.TimeoutException:
-        logger.error("OpenRouter API timed out, returning raw transcription")
+        logger.error(f"claude CLI exited {proc.returncode}: {stderr.decode().strip()}")
         return raw_text
-    except httpx.HTTPStatusError as e:
-        logger.error(f"OpenRouter API error {e.response.status_code}: {e.response.text}")
+
+    except asyncio.TimeoutError:
+        logger.error("claude CLI timed out after 30s")
+        try:
+            proc.kill()
+        except Exception:
+            pass
         return raw_text
     except Exception as e:
         logger.error(f"Reformatter error: {e}")

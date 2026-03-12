@@ -3,7 +3,7 @@
 
 ; ============================================================
 ; Whisper Dictation — Push-to-Talk for Claude Code
-; Hold Ctrl+Win to record, release to transcribe & copy
+; Hold Ctrl+J to record, release to transcribe & copy
 ; ============================================================
 
 ; --- Load config from INI file ---
@@ -38,89 +38,73 @@ if !FileExist(CONFIG_PATH) {
     MsgBox("Created config.ini at:`n" CONFIG_PATH "`n`nPlease edit it to set your AUDIO_DEVICE name.`n`nRun this in PowerShell to find it:`nffmpeg.exe -list_devices true -f dshow -i dummy", "Whisper Dictation — First Run")
 }
 
-; Read config values (INI overrides defaults)
-iniAudio := IniRead(CONFIG_PATH, "whisper-dictation", "AUDIO_DEVICE", "")
-if iniAudio
-    AUDIO_DEVICE := iniAudio
+; Read config values (FileRead to handle UNC/WSL paths)
+if FileExist(CONFIG_PATH) {
+    configText := FileRead(CONFIG_PATH)
+    if RegExMatch(configText, "(?m)^AUDIO_DEVICE=(.+)$", &m) && !RegExMatch(m[1], "^\s*;")
+        AUDIO_DEVICE := Trim(m[1], " `t`r`n")
+    if RegExMatch(configText, "(?m)^DAEMON_URL=(.+)$", &m) && !RegExMatch(m[1], "^\s*;")
+        DAEMON_URL := Trim(m[1], " `t`r`n")
+    if RegExMatch(configText, "(?m)^DICTATION_DIR=(.+)$", &m) && !RegExMatch(m[1], "^\s*;")
+        DICTATION_DIR := Trim(m[1], " `t`r`n")
+}
 
-iniUrl := IniRead(CONFIG_PATH, "whisper-dictation", "DAEMON_URL", "")
-if iniUrl
-    DAEMON_URL := iniUrl
-
-iniDir := IniRead(CONFIG_PATH, "whisper-dictation", "DICTATION_DIR", "")
-if iniDir
-    DICTATION_DIR := iniDir
-
-global WAV_PATH := DICTATION_DIR "\recording.wav"
 global isRecording := false
-global ffmpegExec := ""
-global shellObj := ComObject("WScript.Shell")
+global currentWavPath := ""
+global currentLogPath := ""
+global recordingIndex := 0
 
 ; Create dictation dir if needed
 if !DirExist(DICTATION_DIR)
     DirCreate(DICTATION_DIR)
 
 ; --- Tray menu ---
-A_IconTip := "Whisper Dictation (Ctrl+Win to talk)"
+A_IconTip := "Whisper Dictation (Ctrl+J to talk)"
 TraySetIcon("shell32.dll", 170)
 
-; --- Push-to-talk: Ctrl+Win ---
-LCtrl & LWin:: {
-    global isRecording, ffmpegExec, shellObj
+; --- Push-to-talk: Ctrl+J ---
+^j:: {
+    global isRecording, currentWavPath, currentLogPath, recordingIndex
     if isRecording
         return
     isRecording := true
 
-    ; Delete old recording
-    if FileExist(WAV_PATH)
-        FileDelete(WAV_PATH)
+    recordingIndex += 1
+    currentWavPath := DICTATION_DIR "\recording_" recordingIndex ".wav"
+    currentLogPath := DICTATION_DIR "\recording_" recordingIndex ".log"
 
-    ; Start ffmpeg recording — 16kHz mono PCM (optimal for Whisper)
-    cmd := 'ffmpeg.exe -y -loglevel error -f dshow -i audio="' AUDIO_DEVICE '" -ar 16000 -ac 1 -acodec pcm_s16le "' WAV_PATH '"'
+    cmd := 'ffmpeg.exe -y -f dshow -i audio="' AUDIO_DEVICE '" -ar 16000 -ac 1 -acodec pcm_s16le -flush_packets 1 "' currentWavPath '" 2>"' currentLogPath '"'
     try {
-        ffmpegExec := shellObj.Exec(A_ComSpec ' /c ' cmd)
-        SoundBeep(800, 150)   ; High beep — recording started
+        Run(A_ComSpec ' /c ' cmd, , "Hide")
+        SoundBeep(800, 150)
         ToolTip("Recording...")
     } catch as err {
-        ToolTip("Failed to start recording: " err.Message)
-        SetTimer(() => ToolTip(), -3000)
+        ToolTip("Failed to start ffmpeg: " err.Message)
         isRecording := false
     }
 }
 
-LCtrl & LWin up:: {
-    global isRecording, ffmpegExec
+^j up:: {
+    global isRecording
     if !isRecording
         return
     isRecording := false
     SoundBeep(400, 150)   ; Low beep — recording stopped
     ToolTip()
 
-    ; Stop ffmpeg gracefully by sending 'q' to stdin
-    if ffmpegExec {
-        try {
-            ffmpegExec.StdIn.Write("q")
-            ffmpegExec.StdIn.Close()
-        } catch {
-            try ProcessClose(ffmpegExec.ProcessID)
-        }
+    ; Kill ffmpeg — -flush_packets 1 ensures data is already on disk
+    Run(A_ComSpec ' /c taskkill /f /im ffmpeg.exe >nul 2>&1', , "Hide")
+    Sleep(300)
 
-        timeout := 20
-        while ffmpegExec.Status = 0 && timeout > 0 {
-            Sleep(100)
-            timeout--
+    if !FileExist(currentWavPath) {
+        errMsg := "No recording found"
+        if FileExist(currentLogPath) {
+            logContent := FileRead(currentLogPath)
+            if logContent
+                errMsg .= "`n" SubStr(logContent, -400)
         }
-        if timeout <= 0 {
-            try ProcessClose(ffmpegExec.ProcessID)
-        }
-        ffmpegExec := ""
-    }
-
-    Sleep(200)
-
-    if !FileExist(WAV_PATH) {
-        ToolTip("No recording found")
-        SetTimer(() => ToolTip(), -2000)
+        ToolTip(errMsg)
+        SetTimer(() => ToolTip(), -8000)
         return
     }
 
@@ -128,7 +112,7 @@ LCtrl & LWin up:: {
     cwd := ParseCWD(activeTitle)
 
     ToolTip("Transcribing...")
-    SendToDaemon(cwd)
+    SendToDaemon(currentWavPath, cwd)
 }
 
 ParseCWD(title) {
@@ -143,41 +127,63 @@ ParseCWD(title) {
     return ""
 }
 
-SendToDaemon(cwd) {
+; HTTP POST via curl.exe — avoids WinHttp's WSL2 latency issues
+; Returns object with .status (int) and .body (string)
+CurlPost(url, body) {
+    tempBody   := A_Temp "\dictation_body.json"
+    tempOut    := A_Temp "\dictation_out.txt"
+    tempStatus := A_Temp "\dictation_status.txt"
+
+    f := FileOpen(tempBody, "w", "UTF-8")
+    f.Write(body)
+    f.Close()
+
+    cmd := 'curl.exe -s -m 60 -X POST "' url '" -H "Content-Type: application/json" --data-binary @"' tempBody '" -o "' tempOut '" -w "%{http_code}" > "' tempStatus '"'
+    RunWait(A_ComSpec ' /c ' cmd, , "Hide")
+
+    status := FileExist(tempStatus) ? Integer(Trim(FileRead(tempStatus), "`r`n ")) : 0
+    responseBody := FileExist(tempOut) ? FileRead(tempOut) : ""
+    return {status: status, body: responseBody}
+}
+
+SendToDaemon(wavPath, cwd) {
     ; Convert Windows WAV path to WSL path
-    wslWavPath := StrReplace(WAV_PATH, "\", "/")
-    ; Handle any drive letter
+    wslWavPath := StrReplace(wavPath, "\", "/")
     if RegExMatch(wslWavPath, "^([A-Za-z]):", &drivematch)
         wslWavPath := "/mnt/" StrLower(drivematch[1]) SubStr(wslWavPath, 3)
 
-    jsonBody := '{"wav_path": "' wslWavPath '", "cwd": "' cwd '"}'
+    baseUrl := RegExReplace(DAEMON_URL, "/transcribe$", "")
 
-    try {
-        whr := ComObject("WinHttp.WinHttpRequest.5.1")
-        whr.Open("POST", DAEMON_URL, true)
-        whr.SetRequestHeader("Content-Type", "application/json")
-        whr.Send(jsonBody)
-
-        whr.WaitForResponse(60)
-
-        status := whr.Status
-        if (status = 200) {
-            SoundBeep(1200, 100)
-            SoundBeep(1500, 100)
-            ToolTip("Copied to clipboard!")
-            SetTimer(() => ToolTip(), -3000)
-        } else {
-            responseText := whr.ResponseText
-            SoundBeep(200, 400)
-            ToolTip("Error " status ": " SubStr(responseText, 1, 100))
-            SetTimer(() => ToolTip(), -5000)
-        }
-    } catch as err {
+    ; --- Stage 1: Transcribe ---
+    resp := CurlPost(baseUrl "/transcribe", '{"wav_path": "' wslWavPath '"}')
+    if (resp.status != 200) {
         SoundBeep(200, 400)
-        ToolTip("Daemon not running: " err.Message)
+        ToolTip("Transcription error " resp.status ": " SubStr(resp.body, 1, 150))
+        SetTimer(() => ToolTip(), -5000)
+        return
+    }
+    rawText := resp.body
+
+    ; --- Stage 2: Reformat ---
+    ToolTip("Formatting...")
+    escaped := StrReplace(rawText, "\", "\\")
+    escaped := StrReplace(escaped, '"', '\"')
+    escaped := StrReplace(escaped, "`n", "\n")
+    escaped := StrReplace(escaped, "`r", "")
+    jsonBody := '{"raw_text": "' escaped '", "cwd": "' cwd '"}'
+
+    resp := CurlPost(baseUrl "/reformat", jsonBody)
+    if (resp.status = 200) {
+        SoundBeep(1200, 100)
+        SoundBeep(1500, 100)
+        ToolTip("Copied to clipboard!")
+        SetTimer(() => ToolTip(), -3000)
+    } else {
+        SoundBeep(200, 400)
+        ToolTip("Reformat error " resp.status ": " SubStr(resp.body, 1, 150))
         SetTimer(() => ToolTip(), -5000)
     }
 }
 
-; --- Allow LWin to still work normally when pressed alone ---
-LWin:: Send("{LWin}")
+ListHotkeys()
+

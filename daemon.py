@@ -43,26 +43,23 @@ app = FastAPI(lifespan=lifespan)
 
 class TranscribeRequest(BaseModel):
     wav_path: str
+
+
+class ReformatRequest(BaseModel):
+    raw_text: str
     cwd: str = ""
 
 
-class TranscribeResponse(BaseModel):
-    raw_transcription: str
-    reformatted: str
-    context_used: str
-
-
-@app.post("/transcribe", response_model=TranscribeResponse)
+@app.post("/transcribe")
 async def transcribe(req: TranscribeRequest):
     wav_path = Path(req.wav_path)
 
     if not wav_path.exists():
         raise HTTPException(status_code=400, detail=f"WAV file not found: {req.wav_path}")
 
-    if wav_path.stat().st_size < 1000:
+    if wav_path.stat().st_size < 100:
         raise HTTPException(status_code=400, detail="WAV file too small — recording may have failed")
 
-    # Transcribe with Whisper
     logger.info(f"Transcribing: {wav_path}")
     start = time.time()
     raw_text = await asyncio.to_thread(_transcribe_audio, str(wav_path))
@@ -71,12 +68,16 @@ async def transcribe(req: TranscribeRequest):
     if not raw_text.strip():
         raise HTTPException(status_code=400, detail="Whisper returned empty transcription")
 
-    # Load project context — use CWD from request, fall back to /tmp/.dictation_cwd
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(raw_text)
+
+
+@app.post("/reformat")
+async def reformat(req: ReformatRequest):
     cwd = req.cwd
     if not cwd:
         try:
             cwd = Path("/tmp/.dictation_cwd").read_text().strip()
-            logger.info(f"CWD from fallback file: {cwd}")
         except (OSError, FileNotFoundError):
             pass
 
@@ -85,27 +86,17 @@ async def transcribe(req: TranscribeRequest):
         context = await asyncio.to_thread(load_project_context, cwd)
         if context:
             logger.info(f"Loaded context from {cwd} ({len(context)} chars)")
-        else:
-            logger.info(f"No context files found in {cwd}")
 
-    # Reformat via LLM
-    logger.info("Reformatting via OpenRouter...")
+    logger.info("Reformatting via claude...")
     start = time.time()
-    reformatted = await reformat_dictation(raw_text, context)
+    reformatted = await reformat_dictation(req.raw_text, context)
     logger.info(f"Reformatting done in {time.time() - start:.1f}s")
 
-    # Copy to clipboard
     success = await asyncio.to_thread(copy_to_clipboard, reformatted)
-    if success:
-        logger.info("Copied to clipboard")
-    else:
-        logger.warning("Failed to copy to clipboard")
-
-    return TranscribeResponse(
-        raw_transcription=raw_text,
-        reformatted=reformatted,
-        context_used=context[:200] + "..." if len(context) > 200 else context,
-    )
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to copy to clipboard")
+    logger.info("Copied to clipboard")
+    return {"status": "ok"}
 
 
 @app.get("/health")
@@ -114,7 +105,6 @@ async def health():
         "status": "ok",
         "model_loaded": whisper_model is not None,
         "whisper_model": settings.WHISPER_MODEL,
-        "llm_model": settings.DICTATION_MODEL,
     }
 
 
