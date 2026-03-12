@@ -1,0 +1,9 @@
+[whisper-dictation]
+; Audio device name — run in PowerShell:
+;   ffmpeg.exe -list_devices true -f dshow -i dummy
+; Use the exact name shown in quotes for your microphone.
+AUDIO_DEVICE=Microphone
+; WSL daemon URL (usually don't need to change this)
+DAEMON_URL=http://localhost:7239/transcribe
+; Override dictation working directory (default: Documents\.dictation)
+; DICTATION_DIR=
