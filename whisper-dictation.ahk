@@ -7,7 +7,9 @@
 ; ============================================================
 
 ; --- Load config from INI file ---
-global CONFIG_PATH := A_ScriptDir "\config.ini"
+; The copy in the Startup folder uses the installed config.ini, so there is only one to edit
+global INSTALL_DIR := EnvGet("USERPROFILE") "\.dictation"
+global CONFIG_PATH := (A_ScriptDir = A_Startup && DirExist(INSTALL_DIR) ? INSTALL_DIR : A_ScriptDir) "\config.ini"
 global DICTATION_DIR := A_MyDocuments "\.dictation"
 global AUDIO_DEVICE := "Microphone"
 global DAEMON_URL := "http://localhost:7239/transcribe"

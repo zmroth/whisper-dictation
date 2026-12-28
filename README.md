@@ -93,7 +93,7 @@ systemctl --user restart whisper-dictation
 
 Then double-click `%USERPROFILE%\.dictation\whisper-dictation.ahk` in Windows.
 
-**5. Set it to start with Windows (optional).** Press `Win`+`R` and open `shell:startup`. The installer puts a copy of the script there, but that copy can't see your `config.ini`. Replace it with a shortcut to the script in `%USERPROFILE%\.dictation`.
+The installer also adds the script to your Windows Startup folder, so it starts when you log in and uses the same `config.ini`. To stop that, press `Win`+`R`, open `shell:startup` and delete `whisper-dictation.ahk`.
 
 ## Use it
 
