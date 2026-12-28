@@ -1,180 +1,157 @@
 # whisper-dictation
 
-Voice dictation pipeline for Claude Code. Push-to-talk hotkey → local Whisper transcription on GPU → LLM reformats sloppy speech into clean, structured prompts → clipboard.
+Talk to Claude Code instead of typing. Hold a hotkey, ramble, let go, and a clean prompt is on your clipboard.
+
+| What you say | What you paste |
+|---|---|
+| "uh hey so like can you check if the uh the database connection is timing out I keep getting these weird errors when I try to um query the users table" | Check if the database connection is timing out. I keep getting errors when querying the users table. |
+
+Whisper runs on your own GPU, so your audio never leaves your machine. It's for Windows 11 with WSL2 and an NVIDIA card.
+
+> **Want an installer instead?** This project grew into [Invoke](https://getinvoke.dev), a desktop app for Windows and Apple Silicon Macs. This repo is the original open-source version.
 
 ## How it works
 
 ```
-[Hold Ctrl+Win] → Record via your microphone
-[Release Ctrl+Win] → ffmpeg saves WAV
-    → Whisper (distil-large-v3, GPU) transcribes
-    → Haiku 4.5 reformats into structured prompt
-    → Result copied to Windows clipboard
-[Ctrl+V] → Paste clean prompt into Claude Code
+Hold Ctrl+Win      → ffmpeg records your microphone
+Release            → Whisper transcribes the recording on your GPU
+                   → an LLM turns the transcript into a clean prompt
+                   → the prompt lands on your Windows clipboard
+Ctrl+V             → paste it into Claude Code, or anywhere else
 ```
 
-The reformatter is context-aware — it reads `CLAUDE.md`, `README.md`, and `package.json` from your current working directory to inject relevant project context into the prompt.
+It usually takes 3 to 8 seconds after you let go.
 
-## Architecture
+There are two parts: an AutoHotkey script on the Windows side handles the hotkey and recording, and a small Python service in WSL2 keeps the Whisper model loaded and does the rest.
 
-- **Windows side**: AutoHotkey v2 script handles push-to-talk, audio recording via ffmpeg, window title CWD detection, and HTTP trigger
-- **WSL2 side**: Python FastAPI daemon keeps the Whisper model hot in GPU memory, transcribes audio, reformats via OpenRouter API, and copies to clipboard via `clip.exe`
+### What the LLM does
 
-## Requirements
+- Removes filler words and false starts, and fixes the grammar
+- Keeps your tone, swearing included
+- Leaves short questions short, and organizes bigger requests into goal, requirements and approach
+- Adds your project's name and stack when that helps
 
-- Windows 11 with WSL2
-- NVIDIA GPU with CUDA support
+If the LLM call fails, you get the raw transcript instead of nothing.
+
+### What gets sent
+
+Your audio stays on your machine. The transcript goes to whichever LLM you choose, along with a one-line summary of the project you're in.
+
+To find that project, it reads the folder from your terminal's window title, such as `you@pc: ~/my-app`. Then it looks for a `CLAUDE.md`, `README.md`, `package.json`, `pyproject.toml` or `Cargo.toml` there or in a parent folder.
+
+## Install
+
+You need:
+
+- Windows 11 with WSL2, and systemd turned on in WSL2
+- An NVIDIA GPU with CUDA support
+- Python 3.12 or later in WSL2
 - [AutoHotkey v2](https://www.autohotkey.com/download/)
-- [ffmpeg](https://ffmpeg.org/) installed on Windows (`winget install Gyan.FFmpeg`)
-- [OpenRouter](https://openrouter.ai/) API key
-- Python 3.12+
+- ffmpeg on Windows: `winget install Gyan.FFmpeg`
+- Claude Code, or an [OpenRouter](https://openrouter.ai/) API key
 
-## Setup
+**1. Run the installer in WSL2.** Clone into your home folder, because the background service expects to find it there.
 
 ```bash
 git clone https://github.com/zmroth/whisper-dictation.git ~/whisper-dictation
 cd ~/whisper-dictation
-chmod +x install.sh
 ./install.sh
 ```
 
-The installer will:
-1. Auto-detect your Windows username
-2. Create a Python venv and install dependencies
-3. Detect your audio input devices
-4. Deploy the AHK script and config to Windows
-5. Set up a systemd user service for the daemon
+**2. Choose your LLM** in `~/whisper-dictation/.env`.
 
-After install, you need to configure:
+With Claude Code, you don't need an API key:
 
-### 1. Choose your reformatter backend
-
-Edit `~/whisper-dictation/.env`:
-
-**Option A — Claude CLI** (recommended if you have Claude Code installed):
 ```bash
 REFORMATTER_BACKEND=claude-cli
 ```
-No API key needed — uses your existing Claude Code authentication.
 
-**Option B — OpenRouter**:
+With OpenRouter:
+
 ```bash
 REFORMATTER_BACKEND=openrouter
-OPENROUTER_API_KEY=sk-or-your-key-here
+OPENROUTER_API_KEY=your-key
 ```
 
-### 2. Set your microphone
-
-First, find your mic's device name:
+**3. Set your microphone.** List your devices in PowerShell:
 
 ```powershell
 ffmpeg.exe -list_devices true -f dshow -i dummy
 ```
 
-Look for your microphone in the output (e.g., `"Microphone (Blue Snowball )"`). Then edit the config:
+Copy the exact name into `AUDIO_DEVICE` in `%USERPROFILE%\.dictation\config.ini`:
 
+```ini
+AUDIO_DEVICE=Microphone (Blue Snowball )
 ```
-# Located in your Documents\.dictation\ folder
-notepad %USERPROFILE%\.dictation\config.ini
-```
 
-Set `AUDIO_DEVICE` to the exact name from ffmpeg's output.
-
-### 3. Start it up
+**4. Start it.** Restart the service in WSL2:
 
 ```bash
 systemctl --user restart whisper-dictation
 ```
 
-Then double-click `%USERPROFILE%\.dictation\whisper-dictation.ahk`.
+Then double-click `%USERPROFILE%\.dictation\whisper-dictation.ahk` in Windows.
 
-## Configuration
+**5. Set it to start with Windows (optional).** Press `Win`+`R` and open `shell:startup`. The installer puts a copy of the script there, but that copy can't see your `config.ini`. Replace it with a shortcut to the script in `%USERPROFILE%\.dictation`.
 
-### WSL2 daemon config (`.env`)
+## Use it
 
-| Variable | Default | Description |
-|---|---|---|
-| `REFORMATTER_BACKEND` | `openrouter` | `openrouter` or `claude-cli` |
-| `OPENROUTER_API_KEY` | (required for openrouter) | Your OpenRouter API key |
-| `DICTATION_MODEL` | `anthropic/claude-sonnet-4-6` | OpenRouter model name |
-| `CLAUDE_CLI_PATH` | `claude` | Path to Claude Code binary |
-| `CLAUDE_CLI_MODEL` | `haiku` | Model for Claude CLI (`haiku`, `sonnet`, `opus`) |
-| `WHISPER_MODEL` | `large-v3` | Whisper model size |
-| `DICTATION_PORT` | `7239` | Daemon HTTP port |
-| `LOG_LEVEL` | `INFO` | Logging level |
-
-### Windows-side config (`config.ini`)
-
-| Variable | Default | Description |
-|---|---|---|
-| `AUDIO_DEVICE` | `Microphone` | Your mic's DirectShow name |
-| `DAEMON_URL` | `http://localhost:7239/transcribe` | WSL2 daemon endpoint |
-| `DICTATION_DIR` | `Documents\.dictation` | Working directory |
-
-## Usage
-
-1. Hold **Ctrl+Win** — high beep, recording starts
-2. Speak naturally (filler words, false starts, whatever)
-3. Release **Ctrl+Win** — low beep, recording stops
-4. Wait for success chirp (~3-8s)
-5. **Ctrl+V** anywhere
-
-### Audio cues
+Hold `Ctrl`+`Win`, talk, and let go. The sounds tell you what's happening:
 
 | Sound | Meaning |
 |---|---|
-| High beep (800Hz) | Recording started |
-| Low beep (400Hz) | Recording stopped, processing |
-| Two chirps (1200→1500Hz) | Success — prompt on clipboard |
-| Low buzz (200Hz) | Error — check daemon logs |
+| High beep | Recording |
+| Low beep | Stopped, now transcribing |
+| Two rising chirps | Done, paste away |
+| Low buzz | Something went wrong. A tooltip shows the error. |
 
-### What the reformatter does
+## Settings
 
-- Strips filler words (um, uh, like, you know)
-- Fixes grammar and punctuation
-- Keeps your voice and tone
-- Structures complex asks into Goal/Requirements/Approach sections
-- Leaves simple questions as clean one-liners
-- Surfaces verification criteria when implied
-- Injects project context when available
+Restart the service after changing `.env`, and reload the AutoHotkey script after changing `config.ini`.
 
-## Useful commands
+**`.env` in WSL2**
 
-```bash
-# Daemon status
-systemctl --user status whisper-dictation
+| Setting | Default | What it does |
+|---|---|---|
+| `REFORMATTER_BACKEND` | `openrouter` | `openrouter` or `claude-cli` |
+| `OPENROUTER_API_KEY` | | Needed for `openrouter` |
+| `DICTATION_MODEL` | `anthropic/claude-sonnet-4-6` | Model to use on OpenRouter |
+| `CLAUDE_CLI_MODEL` | `haiku` | Model to use with Claude Code |
+| `CLAUDE_CLI_PATH` | `claude` | Where to find Claude Code |
+| `WHISPER_MODEL` | `large-v3` | `distil-large-v3` is faster |
+| `LOG_LEVEL` | `INFO` | How much the service logs |
 
-# Live logs
-journalctl --user -u whisper-dictation -f
+**`config.ini` in Windows**
 
-# Restart after config changes
-systemctl --user restart whisper-dictation
+| Setting | Default | What it does |
+|---|---|---|
+| `AUDIO_DEVICE` | `Microphone` | Your microphone's exact name |
+| `DAEMON_URL` | `http://localhost:7239/transcribe` | Where the WSL2 service listens |
+| `DICTATION_DIR` | `Documents\.dictation` | Where the temporary recording goes |
 
-# Health check
-curl http://localhost:7239/health
-```
+It transcribes English. For another language, change `language="en"` in `daemon.py`.
+
+To change how your prompts are written, edit `SYSTEM_PROMPT` in `reformatter.py`.
 
 ## Troubleshooting
 
-**"Daemon not running" tooltip**: Check that the WSL2 service is up:
+Start with the service's status and logs:
+
 ```bash
 systemctl --user status whisper-dictation
-journalctl --user -u whisper-dictation -n 20 --no-pager
+journalctl --user -u whisper-dictation -f
+curl http://localhost:7239/health
 ```
 
-**No audio / wrong mic**: Verify your `AUDIO_DEVICE` in `config.ini` matches exactly what `ffmpeg.exe -list_devices true -f dshow -i dummy` shows.
-
-**CUDA errors**: Install CUDA runtime libraries:
-```bash
-sudo apt-get install -y libcublas12 libcublaslt12
-systemctl --user restart whisper-dictation
-```
-
-**Slow transcription**: Switch to a faster model in `.env`:
-```
-WHISPER_MODEL=distil-large-v3
-```
+| Problem | Try this |
+|---|---|
+| "Daemon not running" | Check the status command above. The first start takes longer while the Whisper model downloads. |
+| No audio, or the wrong microphone | Make sure `AUDIO_DEVICE` matches the ffmpeg device list exactly, including spaces |
+| CUDA errors | `sudo apt-get install -y libcublas12 libcublaslt12`, then restart the service |
+| Too slow | Set `WHISPER_MODEL=distil-large-v3` |
+| Prompts come back uncleaned | The LLM call is failing. Check your API key or Claude Code login, then the logs. |
 
 ## License
 
-MIT
+[MIT](LICENSE)
